@@ -1,12 +1,15 @@
 // Karsa Calm Options — live options bot for predicted.gg.
 // Strategy (MPPM gamma=10 punishes variance steeply): a tiny basket of
-// twelve deep-in-the-money long calls on Deribit (BTC/ETH, three expiries,
-// minimum contract size each) plus one deep-ITM US listed call (Ford) so the
-// window signs on the NYSE trading-day grid. Deep-ITM calls behave almost
-// like the underlying (delta 0.85-0.97) with small theta, defined risk
-// (premium only, ~1.4% of paper equity in total) and no short volatility,
-// no leverage, no averaging down. Each leg is bought once; later cycles
-// only retry legs that never filled. The US leg is attempted only during
+// twelve deep-in-the-money long calls on Deribit (BTC/ETH, minimum contract
+// size each) plus one deep-ITM US listed call so the window signs on the
+// NYSE trading-day grid. Deep-ITM calls behave almost like the underlying
+// (delta 0.85-0.97) with small theta, defined risk (premium only) and no
+// short volatility, no leverage. After the core basket, the ladder expands
+// gradually: each 6-hourly cycle adds the next 3 distinct legs —
+// intermediate strikes, nearer expiries (8/15/22JAN27) for tenor
+// diversification, and protective puts as a hedge — all at venue minimum
+// size, spreading entry timing instead of adding premium in one lump.
+// The US leg is attempted only during
 // the regular NYSE session (14:30-21:00 UTC in winter), one candidate
 // symbol per cycle, until one fills.
 // Env: CT_API_KEY, RACE_COMMIT8, PREDICTED_API_URL, ONCE=1, DRY_RUN=1.
@@ -20,26 +23,96 @@ if (!KEY) throw new Error('CT_API_KEY required');
 if (!/^[0-9a-f]{8}$/.test(COMMIT8)) throw new Error('RACE_COMMIT8 must be 8 hex chars');
 
 // [symbol, qty] — Deribit minimum sizes: 0.01 BTC, 0.1 ETH.
-const DERIBIT_LEGS = [
-  ['BTC_USDC-26MAR27-30000-C', '0.01'],
-  ['BTC_USDC-26MAR27-35000-C', '0.01'],
-  ['BTC_USDC-26FEB27-30000-C', '0.01'],
-  ['BTC_USDC-26FEB27-35000-C', '0.01'],
-  ['BTC_USDC-29JAN27-30000-C', '0.01'],
-  ['BTC_USDC-29JAN27-35000-C', '0.01'],
-  ['ETH_USDC-26MAR27-800-C', '0.1'],
-  ['ETH_USDC-26MAR27-1000-C', '0.1'],
-  ['ETH_USDC-26FEB27-800-C', '0.1'],
-  ['ETH_USDC-26FEB27-1000-C', '0.1'],
-  ['ETH_USDC-29JAN27-1000-C', '0.1'],
-  ['ETH_USDC-29JAN27-1200-C', '0.1'],
+// Core basket (already filled): 29JAN27 BTC 20000-50000, ETH 1000-1800.
+const LADDER_LEGS = [
+  ['BTC_USDC-29JAN27-33000-C', '0.01'],
+  ['BTC_USDC-29JAN27-38000-C', '0.01'],
+  ['BTC_USDC-29JAN27-43000-C', '0.01'],
+  ['BTC_USDC-29JAN27-48000-C', '0.01'],
+  ['BTC_USDC-29JAN27-22000-C', '0.01'],
+  ['BTC_USDC-29JAN27-27000-C', '0.01'],
+  ['BTC_USDC-29JAN27-32000-C', '0.01'],
+  ['BTC_USDC-29JAN27-37000-C', '0.01'],
+  ['BTC_USDC-29JAN27-42000-C', '0.01'],
+  ['BTC_USDC-29JAN27-47000-C', '0.01'],
+  ['ETH_USDC-29JAN27-1100-C', '0.1'],
+  ['ETH_USDC-29JAN27-1300-C', '0.1'],
+  ['ETH_USDC-29JAN27-1500-C', '0.1'],
+  ['ETH_USDC-29JAN27-1700-C', '0.1'],
+  ['ETH_USDC-29JAN27-900-C', '0.1'],
+  ['BTC_USDC-8JAN27-25000-C', '0.01'],
+  ['BTC_USDC-8JAN27-30000-C', '0.01'],
+  ['BTC_USDC-8JAN27-35000-C', '0.01'],
+  ['BTC_USDC-8JAN27-40000-C', '0.01'],
+  ['BTC_USDC-8JAN27-45000-C', '0.01'],
+  ['BTC_USDC-8JAN27-20000-C', '0.01'],
+  ['BTC_USDC-8JAN27-28000-C', '0.01'],
+  ['BTC_USDC-8JAN27-33000-C', '0.01'],
+  ['BTC_USDC-8JAN27-38000-C', '0.01'],
+  ['BTC_USDC-8JAN27-43000-C', '0.01'],
+  ['BTC_USDC-8JAN27-48000-C', '0.01'],
+  ['BTC_USDC-8JAN27-50000-C', '0.01'],
+  ['ETH_USDC-8JAN27-1000-C', '0.1'],
+  ['ETH_USDC-8JAN27-1200-C', '0.1'],
+  ['ETH_USDC-8JAN27-1400-C', '0.1'],
+  ['ETH_USDC-8JAN27-1600-C', '0.1'],
+  ['ETH_USDC-8JAN27-1800-C', '0.1'],
+  ['ETH_USDC-8JAN27-1100-C', '0.1'],
+  ['ETH_USDC-8JAN27-1300-C', '0.1'],
+  ['ETH_USDC-8JAN27-1500-C', '0.1'],
+  ['ETH_USDC-8JAN27-1700-C', '0.1'],
+  ['BTC_USDC-15JAN27-25000-C', '0.01'],
+  ['BTC_USDC-15JAN27-30000-C', '0.01'],
+  ['BTC_USDC-15JAN27-35000-C', '0.01'],
+  ['BTC_USDC-15JAN27-40000-C', '0.01'],
+  ['BTC_USDC-15JAN27-45000-C', '0.01'],
+  ['BTC_USDC-15JAN27-33000-C', '0.01'],
+  ['BTC_USDC-15JAN27-38000-C', '0.01'],
+  ['BTC_USDC-15JAN27-43000-C', '0.01'],
+  ['ETH_USDC-15JAN27-1000-C', '0.1'],
+  ['ETH_USDC-15JAN27-1200-C', '0.1'],
+  ['ETH_USDC-15JAN27-1400-C', '0.1'],
+  ['ETH_USDC-15JAN27-1600-C', '0.1'],
+  ['ETH_USDC-15JAN27-1100-C', '0.1'],
+  ['ETH_USDC-15JAN27-1300-C', '0.1'],
+  ['ETH_USDC-15JAN27-1500-C', '0.1'],
+  ['BTC_USDC-22JAN27-25000-C', '0.01'],
+  ['BTC_USDC-22JAN27-30000-C', '0.01'],
+  ['BTC_USDC-22JAN27-35000-C', '0.01'],
+  ['BTC_USDC-22JAN27-40000-C', '0.01'],
+  ['BTC_USDC-22JAN27-45000-C', '0.01'],
+  ['BTC_USDC-22JAN27-33000-C', '0.01'],
+  ['BTC_USDC-22JAN27-38000-C', '0.01'],
+  ['BTC_USDC-22JAN27-43000-C', '0.01'],
+  ['ETH_USDC-22JAN27-1000-C', '0.1'],
+  ['ETH_USDC-22JAN27-1200-C', '0.1'],
+  ['ETH_USDC-22JAN27-1400-C', '0.1'],
+  ['ETH_USDC-22JAN27-1600-C', '0.1'],
+  ['ETH_USDC-22JAN27-1100-C', '0.1'],
+  ['ETH_USDC-22JAN27-1300-C', '0.1'],
+  ['ETH_USDC-22JAN27-1500-C', '0.1'],
+  ['BTC_USDC-29JAN27-30000-P', '0.01'],
+  ['BTC_USDC-29JAN27-35000-P', '0.01'],
+  ['BTC_USDC-29JAN27-40000-P', '0.01'],
+  ['ETH_USDC-29JAN27-1000-P', '0.1'],
+  ['ETH_USDC-29JAN27-1200-P', '0.1'],
+  ['BTC_USDC-8JAN27-30000-P', '0.01'],
+  ['BTC_USDC-8JAN27-35000-P', '0.01'],
+  ['BTC_USDC-8JAN27-40000-P', '0.01'],
+  ['ETH_USDC-8JAN27-1000-P', '0.1'],
+  ['ETH_USDC-8JAN27-1200-P', '0.1'],
 ];
-// Deep-ITM Ford calls, longest expiry first; one contract each attempt.
+const LADDER_PER_CYCLE = 3;
+const LADDER_MAX_ORDERS = 54;
+// Deep-ITM US listed calls, one contract each attempt (Ford was rejected
+// underlying_not_listed, so try broad/index names the venue lists).
 const US_CANDIDATES = [
-  'F270219C00005000',
-  'F270115C00005000',
-  'F270219C00007500',
-  'F270115C00007500',
+  'SPY270219C00400000',
+  'QQQ270219C00400000',
+  'AAPL270219C00150000',
+  'MSFT270219C00300000',
+  'SPY270115C00400000',
+  'QQQ270115C00400000',
 ];
 const STATE_FILE = new URL('./state.json', import.meta.url).pathname;
 
@@ -82,11 +155,18 @@ async function cycle() {
   const positions = await api('/v1/positions');
   const held = new Map((positions.positions ?? positions.items ?? []).map((p) => [p.symbol, p]));
 
-  for (const [symbol, qty] of DERIBIT_LEGS) {
+  state.ladderIndex ??= 0; state.ladderOrders ??= 0;
+  if (state.usCandidatesVersion !== 2) { state.usIndex = 0; state.usCandidatesVersion = 2; }
+  let attempted = 0;
+  while (attempted < LADDER_PER_CYCLE && state.ladderOrders < LADDER_MAX_ORDERS
+         && state.ladderIndex < LADDER_LEGS.length) {
+    const [symbol, qty] = LADDER_LEGS[state.ladderIndex];
+    state.ladderIndex += 1;
     if (state.filled[symbol] || held.has(symbol)) { state.filled[symbol] = true; continue; }
+    attempted += 1;
     try {
       const res = await placeOrder(symbol, qty);
-      if (Number(res.order?.filled_qty ?? 0) > 0) state.filled[symbol] = true;
+      if (Number(res.order?.filled_qty ?? 0) > 0) { state.filled[symbol] = true; state.ladderOrders += 1; }
     } catch (e) { console.log('[skip]', symbol, e.message); }
     saveState();
   }
@@ -101,8 +181,8 @@ async function cycle() {
     } catch (e) { console.log('[skip-us]', symbol, e.message); }
     saveState();
   }
-  const done = DERIBIT_LEGS.filter(([s]) => state.filled[s]).length;
-  console.log(`[cycle] deribit=${done}/${DERIBIT_LEGS.length} us=${state.usDone ? 'filled' : 'pending'} held=${held.size}`);
+  const done = Object.keys(state.filled).length;
+  console.log(`[cycle] filled=${done} ladder=${state.ladderOrders}/${LADDER_MAX_ORDERS} us=${state.usDone ? 'filled' : 'pending'} held=${held.size}`);
 }
 
 await cycle();
